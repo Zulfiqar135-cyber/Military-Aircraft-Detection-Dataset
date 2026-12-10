@@ -1,11 +1,16 @@
 import base64
+import hashlib
+import json
+import mimetypes
+import os
+import re
 from importlib import import_module
+from io import BytesIO
+from math import inf, nan
 from pathlib import Path
-
-import numpy as np
-import pandas as pd
-import plotly.graph_objects as go
-import streamlit as st
+pd = import_module('pandas')
+go = import_module('plotly.graph_objects')
+st = import_module('streamlit')
 
 px = import_module('plotly.express')
 
@@ -19,6 +24,13 @@ st.set_page_config(
 
 
 DATA_FILE = Path(__file__).resolve().with_name('labels_with_split.csv')
+IMAGE_DIR = Path(
+    os.environ.get('AIRCRAFT_IMAGES_DIR', str(DATA_FILE.parent / 'images'))
+).expanduser()
+MODEL_PATH = Path(
+    os.environ.get('AIRCRAFT_MODEL_PATH', str(DATA_FILE.parent / 'models' / 'aircraft.pt'))
+).expanduser()
+IMAGE_EXTENSIONS = ('.jpg', '.jpeg', '.png', '.webp')
 REQUIRED_COLUMNS = {
     'filename', 'width', 'height', 'class', 'xmin', 'ymin', 'xmax', 'ymax', 'split'
 }
@@ -119,7 +131,7 @@ def load_labels(filepath: str, file_mtime_ns: int) -> pd.DataFrame:
     ).where(labels['bbox_height'].gt(0))
     labels['target_scale'] = pd.cut(
         labels['bbox_area_pct'],
-        bins=[-np.inf, 1, 10, np.inf],
+        bins=[-inf, 1, 10, inf],
         labels=['Small (<1%)', 'Medium (1-10%)', 'Large (>10%)'],
         right=False,
     )
@@ -139,6 +151,24 @@ def style_chart(figure, theme_name, colors):
     figure.update_yaxes(gridcolor=theme['grid_color'], zerolinecolor=theme['grid_color'])
     figure.update_annotations(font_color=theme['font_color'])
     return figure
+
+
+def find_local_image(image_id: str) -> Path | None:
+    if Path(image_id).name != image_id:
+        return None
+    image_path = Path(image_id)
+    candidates = (
+        [IMAGE_DIR / image_id]
+        if image_path.suffix.lower() in IMAGE_EXTENSIONS
+        else [IMAGE_DIR / f'{image_id}{extension}' for extension in IMAGE_EXTENSIONS]
+    )
+    return next((candidate for candidate in candidates if candidate.is_file()), None)
+
+
+@st.cache_resource
+def load_aircraft_detector(model_path: str, model_mtime_ns: int):
+    ultralytics = import_module('ultralytics')
+    return ultralytics.YOLO(model_path)
 
 
 try:
@@ -241,46 +271,68 @@ st.html(
         50% {{ background-position: 100% 50%; }}
         100% {{ background-position: 0% 50%; }}
     }}
+    @keyframes orbital-pulse {{
+        0%, 100% {{ opacity: .58; transform: translateY(-50%) scale(1); }}
+        50% {{ opacity: .92; transform: translateY(-50%) scale(1.025); }}
+    }}
     .stApp {{
         background:
-            radial-gradient(ellipse at 78% -8%, {palette['violet']}{glow_alpha}, transparent 38%),
-            radial-gradient(ellipse at 8% 2%, {palette['cyan']}0A, transparent 30%),
-            #080B14;
+            radial-gradient(ellipse at 86% -12%, {palette['violet']}{glow_alpha}, transparent 40%),
+            radial-gradient(ellipse at 12% 5%, {palette['cyan']}12, transparent 34%),
+            radial-gradient(ellipse at 50% 115%, {palette['pink']}08, transparent 38%),
+            linear-gradient(135deg, #080B14 0%, #09101C 55%, #0B0D18 100%);
+        background-size: 200% 200%, 100% 100%, 100% 100%, 100% 100%;
+        animation: signal-shift {glow_duration * 4}s ease-in-out infinite;
     }}
     [data-testid="stHeader"] {{ background: transparent; }}
     [data-testid="stSidebar"] {{
-        background: linear-gradient(180deg, #0E1422 0%, #090D17 100%);
-        border-right: 1px solid #263247;
+        background:
+            radial-gradient(circle at 18% 2%, {palette['cyan']}10, transparent 26%),
+            linear-gradient(180deg, #0E1422 0%, #090D17 100%);
+        border-right: 1px solid {palette['cyan']}22;
+        box-shadow: 12px 0 40px #00000018;
     }}
     [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] h2 {{
         color: {palette['cyan']};
         font-size: 1.05rem;
         letter-spacing: .14em;
+        text-shadow: 0 0 18px {palette['cyan']}33;
     }}
     div[data-testid="stMetric"] {{
-        background: linear-gradient(145deg, #111827, #0B111D);
-        border: 1px solid #273449;
-        border-radius: 16px;
-        padding: 1rem 1.1rem;
-        box-shadow: 0 12px 35px #00000022;
-        transition: transform 180ms ease, border-color 180ms ease;
+        background: linear-gradient(145deg, rgba(18, 28, 45, .96), rgba(8, 14, 25, .94));
+        border: 1px solid {palette['cyan']}1F;
+        border-radius: 18px;
+        padding: 1.05rem 1.15rem;
+        box-shadow: 0 14px 38px #00000038, inset 0 1px 0 #FFFFFF08;
+        backdrop-filter: blur(14px);
+        transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
     }}
     div[data-testid="stMetric"]:hover {{
-        transform: translateY(-2px);
-        border-color: {palette['cyan']}99;
-        box-shadow: 0 0 22px {palette['cyan']}{glow_alpha};
+        transform: translateY(-3px);
+        border-color: {palette['cyan']}78;
+        box-shadow: 0 16px 42px #00000048, 0 0 24px {palette['cyan']}{glow_alpha};
+    }}
+    div[data-testid="stMetric"] [data-testid="stMetricLabel"] {{
+        color: #AAB8CC;
+        letter-spacing: .02em;
+    }}
+    div[data-testid="stMetric"] [data-testid="stMetricValue"] {{
+        color: #F8FBFF;
+        text-shadow: 0 0 20px {palette['cyan']}24;
     }}
     .aero-hero {{
         position: relative;
         overflow: hidden;
         margin: .4rem 0 1.2rem;
         padding: clamp(1.4rem, 3vw, 2.4rem);
-        border: 1px solid #2B3950;
-        border-radius: 22px;
+        border: 1px solid {palette['cyan']}36;
+        border-radius: 24px;
         background:
-            radial-gradient(circle at 84% 45%, {palette['violet']}22, transparent 28%),
-            linear-gradient(115deg, #101A2B 0%, #0E1421 54%, #171126 100%);
-        box-shadow: 0 22px 65px #00000038;
+            radial-gradient(circle at 84% 45%, {palette['violet']}2E, transparent 29%),
+            radial-gradient(circle at 64% 20%, {palette['cyan']}12, transparent 24%),
+            linear-gradient(115deg, rgba(16, 26, 43, .98) 0%, rgba(14, 20, 33, .96) 54%, rgba(31, 20, 45, .98) 100%);
+        box-shadow: 0 24px 70px #00000048, inset 0 1px 0 #FFFFFF0A;
+        backdrop-filter: blur(18px);
     }}
     .aero-hero:after {{
         content: "";
@@ -289,11 +341,15 @@ st.html(
         height: 270px;
         right: 4%;
         top: 50%;
-        border: 1px solid {palette['cyan']}44;
+        border: 1px solid {palette['cyan']}55;
         border-radius: 50%;
         transform: translateY(-50%);
-        box-shadow: 0 0 0 24px {palette['cyan']}08, 0 0 0 58px {palette['pink']}07;
+        box-shadow:
+            0 0 0 24px {palette['cyan']}0A,
+            0 0 0 58px {palette['pink']}08,
+            0 0 50px {palette['violet']}22;
         pointer-events: none;
+        animation: orbital-pulse {glow_duration * 2}s ease-in-out infinite;
     }}
     .aero-kicker {{
         color: {palette['cyan']};
@@ -392,7 +448,7 @@ split_summary = (
     .reset_index()
 )
 split_summary['Annotations per image'] = (
-    split_summary['Annotations'] / split_summary['Images'].replace(0, np.nan)
+    split_summary['Annotations'] / split_summary['Images'].replace(0, nan)
 )
 class_summary = (
     df.groupby('class', observed=True)
@@ -430,10 +486,214 @@ metric_columns[4].metric(
     help='Median bounding-box area as a percentage of its full image, using valid boxes.',
 )
 
-active_view = st.radio(
+
+def answer_aircraft_question(prompt: str) -> str:
+    question = re.sub(r'\s+', ' ', prompt.strip().casefold())
+
+    if not question:
+        return 'Ask me about annotation counts, aircraft classes, split balance, target size, or data quality.'
+
+    if any(word in question for word in ('summary', 'overview', 'snapshot', 'dataset')):
+        median_text = (
+            f'{median_area:.2f}% of an image'
+            if pd.notna(median_area)
+            else 'No valid box area is available.'
+        )
+        return (
+            f'**Current dataset view**\n\n'
+            f'- **Annotations:** {total_boxes:,}\n'
+            f'- **Images:** {total_images:,}\n'
+            f'- **Aircraft classes:** {class_count:,}\n'
+            f'- **Splits:** {split_count:,}\n'
+            f'- **Invalid boxes:** {invalid_boxes:,}\n'
+            f'- **Median valid box area:** {median_text}'
+        )
+
+    if 'invalid' in question or 'quality' in question:
+        valid_count = total_boxes - invalid_boxes
+        invalid_rate = (invalid_boxes / total_boxes * 100) if total_boxes else 0
+        return (
+            f'The filtered view has **{valid_count:,} valid** and **{invalid_boxes:,} invalid** boxes '
+            f'(**{invalid_rate:.2f}% invalid**).'
+        )
+
+    if 'largest' in question or 'biggest' in question or 'largest box' in question:
+        if valid_boxes.empty:
+            return 'There are no valid bounding boxes in the current view.'
+        largest = (
+            valid_boxes.groupby('class', observed=True)['bbox_area_pct']
+            .median()
+            .sort_values(ascending=False)
+        )
+        name = str(largest.index[0])
+        return (
+            f'**{name}** has the largest median valid bounding box in this view '
+            f'({largest.iloc[0]:.2f}% of the image area).'
+        )
+
+    if 'rarest' in question or 'fewest' in question or 'least' in question:
+        rarest_table = class_summary.reset_index().sort_values(
+            ['Annotations', 'class'], ascending=[True, True]
+        ).iloc[0]
+        return (
+            f'**{rarest_table["class"]}** is the rarest or least frequent class here, '
+            f'with **{int(rarest_table["Annotations"]):,} annotations**.'
+        )
+
+    if 'top class' in question or 'most' in question or 'leader' in question or 'highest' in question:
+        leader = class_summary.iloc[0]
+        return (
+            f'**{leader.name}** has the most annotations in this view: '
+            f'**{int(leader["Annotations"]):,} annotations across '
+            f'{int(leader["Images"]):,} images**.'
+        )
+
+    if 'dense' in question or 'annotation per image' in question or 'busiest' in question:
+        densest = split_summary.sort_values(
+            ['Annotations per image', 'split'], ascending=[False, True]
+        ).iloc[0]
+        return (
+            f'**{densest["split"]}** is densest, with '
+            f'**{densest["Annotations per image"]:.2f} annotations per image**.'
+        )
+
+    if 'split' in question:
+        lines = [
+            f'- **{row["split"]}:** {int(row["Annotations"]):,} annotations, '
+            f'{int(row["Images"]):,} images'
+            for _, row in split_summary.sort_values('Annotations', ascending=False).iterrows()
+        ]
+        return 'The split counts are:\n\n' + '\n'.join(lines)
+
+    if 'size' in question or 'scale' in question or 'small' in question or 'medium' in question:
+        if valid_boxes.empty:
+            return 'There are no valid boxes available for target-size analysis.'
+        scale_counts = valid_boxes['target_scale'].value_counts(sort=False)
+        lines = [
+            f'- **{scale}:** {int(count):,} annotations'
+            for scale, count in scale_counts.items()
+        ]
+        return 'Bounding-box scale mix:\n\n' + '\n'.join(lines)
+
+    if 'class' in question or 'classes' in question:
+        top = class_summary.head(10)
+        lines = [
+            f'- **{name}:** {int(row["Annotations"]):,} annotations'
+            for name, row in top.iterrows()
+        ]
+        return 'Top aircraft classes in this view:\n\n' + '\n'.join(lines)
+
+    if 'filter' in question or 'selected' in question:
+        split_text = ', '.join(selected_splits) if selected_splits else 'none'
+        class_text = ', '.join(selected_classes) if selected_classes else 'all classes'
+        search_text = class_search.strip() or 'none'
+        return (
+            f'Active filters:\n\n'
+            f'- **Splits:** {split_text}\n'
+            f'- **Classes:** {class_text}\n'
+            f'- **Search:** {search_text}'
+        )
+
+    return (
+        'I can answer from the current filtered data. Try asking for a **dataset summary**, '
+        'the **top aircraft class**, **split counts**, **largest targets**, '
+        '**bounding-box scales**, or **data quality**.'
+    )
+
+
+def build_assistant_context() -> str:
+    top_classes = [
+        {'class': str(name), 'annotations': int(row['Annotations']), 'images': int(row['Images'])}
+        for name, row in class_summary.head(10).iterrows()
+    ]
+    splits = [
+        {
+            'split': str(row['split']),
+            'annotations': int(row['Annotations']),
+            'images': int(row['Images']),
+            'annotations_per_image': round(float(row['Annotations per image']), 3),
+        }
+        for _, row in split_summary.iterrows()
+    ]
+    scale_mix = {}
+    if not valid_boxes.empty:
+        scale_mix = {
+            str(name): int(count)
+            for name, count in valid_boxes['target_scale'].value_counts(sort=False).items()
+        }
+    return json.dumps(
+        {
+            'annotations': total_boxes,
+            'images': total_images,
+            'aircraft_classes': class_count,
+            'invalid_boxes': invalid_boxes,
+            'median_box_area_percent': (
+                round(float(median_area), 3) if pd.notna(median_area) else None
+            ),
+            'top_classes': top_classes,
+            'splits': splits,
+            'bounding_box_scale_counts': scale_mix,
+            'active_filters': {
+                'splits': list(selected_splits),
+                'classes': list(selected_classes) if selected_classes else 'all',
+                'class_search': class_search.strip() or None,
+            },
+        },
+        ensure_ascii=True,
+    )
+
+
+def openai_assistant_answer(conversation: list[dict[str, str]]) -> tuple[str | None, str | None]:
+    api_key = os.environ.get('OPENAI_API_KEY')
+    try:
+        api_key = api_key or st.secrets.get('OPENAI_API_KEY')
+        model = os.environ.get('OPENAI_MODEL') or st.secrets.get(
+            'OPENAI_MODEL', 'gpt-4o-mini'
+        )
+    except FileNotFoundError:
+        model = os.environ.get('OPENAI_MODEL', 'gpt-4o-mini')
+
+    if not api_key:
+        return None, 'OpenAI mode is selected, but no API key is configured. Add `OPENAI_API_KEY` to Streamlit secrets.'
+
+    try:
+        openai = import_module('openai')
+    except ImportError:
+        return None, 'The OpenAI package is not installed. Install the project requirements and restart the app.'
+
+    try:
+        client = openai.OpenAI(api_key=api_key, timeout=30, max_retries=1)
+        messages = [
+            {
+                'role': 'system',
+                'content': (
+                    'You are Aero Intel, a concise aircraft-label dataset analyst. '
+                    'Answer only from the provided JSON context; do not invent facts or '
+                    'claim the dataset contains image pixels or model predictions. '
+                    'If the context does not contain an answer, say so. '
+                    f'Current filtered dataset context: {build_assistant_context()}'
+                ),
+            },
+        ]
+        messages.extend(conversation[-8:])
+        completion = client.chat.completions.create(
+            model=model,
+            messages=messages,
+            temperature=0.2,
+        )
+    except openai.APIError as error:
+        return None, f'OpenAI request failed ({type(error).__name__}). Check your API key, quota, and network, then retry.'
+
+    answer = completion.choices[0].message.content
+    if not answer or not answer.strip():
+        return None, 'OpenAI returned an empty answer. Please try again.'
+    return answer.strip(), None
+
+
+active_view = st.segmented_control(
     'Dashboard section',
-    options=['Overview', 'Class explorer', 'Image lab', 'Missions', 'Data quality'],
-    horizontal=True,
+    options=['Overview', 'Class explorer', 'Image lab', 'AI Assistant', 'Missions', 'Data quality'],
+    selection_mode='single',
     label_visibility='collapsed',
     key='aero_navigation_v2',
 )
@@ -597,9 +857,10 @@ if active_view == 'Class explorer':
 if active_view == 'Image lab':
     st.subheader('Image lab', icon=':material/image_search:')
     st.caption(
-        'Choose an image from the filtered labels, then upload its matching picture '
-        'to see the annotated boxes drawn over it.'
+        'Use a matching image from the local images folder or upload it to compare labels '
+        'and optional model predictions.'
     )
+    st.caption(f'Local image folder: `{IMAGE_DIR}`')
     image_counts = df.groupby('filename', observed=True).size().sort_values(ascending=False)
     image_controls, image_summary = st.columns([1.15, 1])
     with image_controls:
@@ -640,6 +901,17 @@ if active_view == 'Image lab':
         valid_image_rows = image_rows.loc[image_rows['bbox_valid']]
         image_width = int(image_rows['width'].iloc[0])
         image_height = int(image_rows['height'].iloc[0])
+        uploaded_matches = bool(uploaded_image and uploaded_id == selected_image)
+        local_image_path = find_local_image(selected_image)
+        if uploaded_matches:
+            image_bytes = uploaded_image.getvalue()
+            image_mime = uploaded_image.type
+        elif local_image_path:
+            image_bytes = local_image_path.read_bytes()
+            image_mime = mimetypes.guess_type(local_image_path.name)[0] or 'image/jpeg'
+        else:
+            image_bytes = None
+            image_mime = ''
         with image_summary:
             st.markdown('#### Image snapshot')
             image_metrics = st.columns(2)
@@ -661,12 +933,59 @@ if active_view == 'Image lab':
             help='Limit the overlay to keep dense images responsive.',
         )
         preview_rows = valid_image_rows.head(boxes_to_draw)
+        detector_available = MODEL_PATH.is_file()
+        if detector_available:
+            run_detector = st.toggle(
+                'Run aircraft model predictions',
+                key='aero_run_detector',
+                help='Requires a compatible trained Ultralytics model at the configured path.',
+            )
+        else:
+            run_detector = False
+            st.info(
+                f'Automatic detection is ready when a trained model is available at `{MODEL_PATH}`. '
+                'This project does not include trained weights.'
+            )
+
+        predictions = []
+        if run_detector:
+            if image_bytes is None:
+                st.warning('Choose or upload the matching image before running the detector.')
+            else:
+                try:
+                    detector = load_aircraft_detector(
+                        str(MODEL_PATH.resolve()), MODEL_PATH.stat().st_mtime_ns
+                    )
+                    image_module = import_module('PIL.Image')
+                    image_pixels = image_module.open(BytesIO(image_bytes)).convert('RGB')
+                    prediction = detector.predict(source=image_pixels, verbose=False)[0]
+                    if prediction.boxes is not None:
+                        names = prediction.names
+                        for coordinates, confidence, class_index in zip(
+                            prediction.boxes.xyxy.cpu().tolist(),
+                            prediction.boxes.conf.cpu().tolist(),
+                            prediction.boxes.cls.cpu().tolist(),
+                        ):
+                            label = (
+                                names.get(int(class_index), str(int(class_index)))
+                                if isinstance(names, dict)
+                                else names[int(class_index)]
+                            )
+                            predictions.append((coordinates, float(confidence), str(label)))
+                except ImportError:
+                    st.error(
+                        'The optional detector package is missing. Install `requirements-detection.txt` '
+                        'and restart the app.'
+                    )
+                except (OSError, RuntimeError, ValueError) as error:
+                    st.error(f'Could not run the aircraft detector: {error}')
+
         figure = go.Figure()
-        show_matching_image = bool(uploaded_image and uploaded_id == selected_image)
+        show_matching_image = image_bytes is not None
         if show_matching_image:
-            encoded_image = base64.b64encode(uploaded_image.getvalue()).decode('ascii')
+            encoded_image = base64.b64encode(image_bytes).decode('ascii')
             figure.add_layout_image(
-                source=f'data:{uploaded_image.type};base64,{encoded_image}',
+                source=f'data:{image_mime};base64,{encoded_image}',
                 xref='x',
                 yref='y',
                 x=0,
@@ -714,6 +1033,28 @@ if active_view == 'Image lab':
                 bgcolor=f'{color}CC',
                 borderpad=3,
             )
+        for coordinates, confidence, class_name in predictions:
+            x0, y0, x1, y1 = coordinates
+            figure.add_shape(
+                type='rect',
+                x0=x0,
+                y0=y0,
+                x1=x1,
+                y1=y1,
+                line={'color': '#FFC857', 'width': 2, 'dash': 'dash'},
+                fillcolor='rgba(255, 200, 87, 0.08)',
+            )
+            figure.add_annotation(
+                x=x0,
+                y=y0,
+                text=f'{class_name} · {confidence:.0%}',
+                showarrow=False,
+                xanchor='left',
+                yanchor='top',
+                font={'color': '#111827', 'size': 10},
+                bgcolor='#FFC857',
+                borderpad=3,
+            )
         figure.update_xaxes(range=[0, image_width], visible=False, constrain='domain')
         figure.update_yaxes(
             range=[image_height, 0],
@@ -737,15 +1078,15 @@ if active_view == 'Image lab':
             alt='Interactive image or image-coordinate canvas with labeled bounding boxes.',
             key='aero_image_preview',
         )
-        if uploaded_image and not show_matching_image:
+        if uploaded_image and not uploaded_matches and local_image_path is None:
             st.warning(
                 f'Uploaded image ID `{uploaded_id}` does not match selected ID `{selected_image}`. '
                 'Choose its matching ID to overlay the boxes.'
             )
-        elif not uploaded_image:
+        elif not show_matching_image:
             st.info(
-                'The CSV contains labels but no image pixels. Upload the matching image above '
-                'to see these boxes on the aircraft photo.'
+                'The CSV contains labels but no matching image was found. Put it in the local '
+                'images folder or upload it above to see boxes on the aircraft photo.'
             )
 
         st.markdown('#### Bounding boxes')
@@ -779,6 +1120,123 @@ if active_view == 'Image lab':
                 f'{selected_box["xmax"]:.0f}, y {selected_box["ymin"]:.0f}–'
                 f'{selected_box["ymax"]:.0f}'
             )
+
+
+if active_view == 'AI Assistant':
+    st.subheader('Aero AI assistant', icon=':material/smart_toy:')
+    st.caption(
+        'Ask questions about the currently filtered dataset. '
+        'Use the local assistant without a key, or enable OpenAI for natural-language answers.'
+    )
+
+    try:
+        has_openai_key = bool(
+            os.environ.get('OPENAI_API_KEY') or st.secrets.get('OPENAI_API_KEY')
+        )
+    except FileNotFoundError:
+        has_openai_key = bool(os.environ.get('OPENAI_API_KEY'))
+    assistant_mode = st.segmented_control(
+        'Assistant mode',
+        options=['Local', 'Auto', 'OpenAI'],
+        default='Auto' if has_openai_key else 'Local',
+        key='aero_assistant_mode',
+        help='Auto uses OpenAI when configured and otherwise answers locally.',
+    )
+    if assistant_mode == 'OpenAI' and not has_openai_key:
+        st.info('Add `OPENAI_API_KEY` to `.streamlit/secrets.toml` to enable OpenAI answers.')
+    elif assistant_mode in ('Auto', 'OpenAI') and has_openai_key:
+        st.caption('OpenAI receives your question and summarized filtered CSV statistics, not image files.')
+
+    assistant_filter_signature = (
+        tuple(selected_splits),
+        tuple(selected_classes),
+        class_search.strip().casefold(),
+    )
+    if st.session_state.get('aero_assistant_filter_signature') != assistant_filter_signature:
+        st.session_state['aero_assistant_messages'] = []
+        st.session_state['aero_assistant_filter_signature'] = assistant_filter_signature
+    st.session_state.setdefault('aero_assistant_messages', [])
+
+    header_left, header_right = st.columns([4, 1])
+    with header_right:
+        st.button(
+            'Clear chat',
+            icon=':material/delete_sweep:',
+            key='aero_clear_assistant',
+            on_click=lambda: st.session_state.update(aero_assistant_messages=[]),
+            width='stretch',
+        )
+
+    for message in st.session_state['aero_assistant_messages']:
+        with st.chat_message(
+            message['role'],
+            avatar=':material/person:' if message['role'] == 'user' else ':material/robot:',
+        ):
+            st.markdown(message['content'])
+
+    prompt = st.chat_input(
+        'Ask about this aircraft dataset',
+        submit_mode='disable',
+        key='aero_assistant_input',
+    )
+
+    if not st.session_state['aero_assistant_messages']:
+        suggestions = st.empty()
+        suggestion_options = [
+            'Give me a dataset summary',
+            'Which aircraft class has the most annotations?',
+            'Which split has the highest density?',
+            'Which boxes have data-quality issues?',
+        ]
+        selected_suggestion = suggestions.pills(
+            'Try asking',
+            suggestion_options,
+            label_visibility='collapsed',
+            key='aero_assistant_suggestions',
+        )
+        if selected_suggestion and prompt is None:
+            prompt = selected_suggestion
+        if prompt:
+            suggestions.empty()
+
+    if prompt:
+        st.session_state['aero_assistant_messages'].append({
+            'role': 'user',
+            'content': prompt,
+        })
+        with st.chat_message('user', avatar=':material/person:'):
+            st.markdown(prompt)
+
+        with st.chat_message('assistant', avatar=':material/robot:'):
+            with st.status('Analyzing filtered labels', type='compact') as status:
+                with st.status('Checking aircraft classes', type='step'):
+                    if assistant_mode == 'Local':
+                        response = answer_aircraft_question(prompt)
+                    else:
+                        conversation = [
+                            {'role': message['role'], 'content': message['content']}
+                            for message in st.session_state['aero_assistant_messages'][-8:]
+                            if message['role'] in ('user', 'assistant')
+                        ]
+                        response, assistant_error = openai_assistant_answer(
+                            conversation
+                        )
+                        if assistant_error:
+                            if assistant_mode == 'Auto':
+                                st.warning(
+                                    f'{assistant_error} Using the local assistant for this answer.'
+                                )
+                                response = answer_aircraft_question(prompt)
+                            else:
+                                st.error(assistant_error)
+                                response = 'OpenAI did not provide an answer. Switch to Local mode or configure OpenAI, then try again.'
+                status.update(label='Analysis complete', state='complete')
+            st.markdown(response)
+
+        st.session_state['aero_assistant_messages'].append({
+            'role': 'assistant',
+            'content': response,
+        })
 
 
 if active_view == 'Missions':
@@ -846,6 +1304,55 @@ if active_view == 'Missions':
             'answer': str(scale_counts.index[0]),
             'hint': 'Review the bounding-box scale mix chart.',
         })
+        smallest_class = (
+            valid_boxes.groupby('class', observed=True)['bbox_aspect_ratio']
+            .median()
+            .dropna()
+            .sort_values()
+        )
+        if len(smallest_class) > 1:
+            missions.append({
+                'id': 'narrowest_targets',
+                'title': '06 · Narrowband identification',
+                'question': 'Which class has the narrowest median bounding-box aspect ratio?',
+                'options': sorted(smallest_class.index.tolist()),
+                'answer': str(smallest_class.index[0]),
+                'hint': 'Compare median width-to-height ratios in the class coverage view.',
+            })
+    if len(class_summary) > 1:
+        rarest_class = str(class_summary.index[-1])
+        missions.append({
+            'id': 'rarest_class',
+            'title': '07 · Rare signal',
+            'question': 'Which aircraft class has the fewest annotations in this view?',
+            'options': sorted(class_summary.index.astype(str).tolist()),
+            'answer': rarest_class,
+            'hint': 'Check the lowest-ranked class in the flightline census.',
+        })
+    invalid_count = int((~df['bbox_valid']).sum())
+    invalid_options = sorted(set([0, invalid_count]))
+    if invalid_count > 0:
+        missions.append({
+            'id': 'invalid_count',
+            'title': '08 · Quality control',
+            'question': 'How many invalid bounding boxes are in this filtered view?',
+            'options': [str(value) for value in invalid_options],
+            'answer': str(invalid_count),
+            'hint': 'Open the Data quality section and check the invalid-box metric.',
+        })
+
+    mission_difficulties = {
+        'class_leader': ('Easy', 10),
+        'split_leader': ('Easy', 10),
+        'image_density': ('Medium', 20),
+        'largest_targets': ('Medium', 20),
+        'scale_mix': ('Easy', 10),
+        'narrowest_targets': ('Hard', 30),
+        'rarest_class': ('Medium', 20),
+        'invalid_count': ('Easy', 10),
+    }
+    for item in missions:
+        item['difficulty'], item['points'] = mission_difficulties[item['id']]
 
     filter_signature = (
         tuple(selected_splits),
@@ -855,15 +1362,18 @@ if active_view == 'Missions':
     previous_signature = st.session_state.get('aero_mission_filter_signature')
     if previous_signature is not None and previous_signature != filter_signature:
         st.session_state['aero_completed_missions'] = []
+        st.session_state['aero_mission_points'] = 0
     st.session_state['aero_mission_filter_signature'] = filter_signature
     st.session_state.setdefault('aero_completed_missions', [])
+    st.session_state.setdefault('aero_mission_points', 0)
     completed = set(st.session_state['aero_completed_missions'])
 
-    mission_header = st.columns([3, 1])
+    mission_header = st.columns([1, 1, 1, 1.4])
     progress_slot = st.empty()
-    with mission_header[1]:
+    with mission_header[3]:
         if st.button('Reset mission progress', icon=':material/restart_alt:', key='reset_aero_missions'):
             st.session_state['aero_completed_missions'] = []
+            st.session_state['aero_mission_points'] = 0
             st.rerun()
 
     if missions:
@@ -875,6 +1385,14 @@ if active_view == 'Missions':
         )
         mission = mission_titles[selected_title]
         st.markdown(f'### {mission["title"]}')
+        st.badge(
+            f'{mission["difficulty"]} · {mission["points"]} points',
+            color={
+                'Easy': 'green',
+                'Medium': 'orange',
+                'Hard': 'red',
+            }[mission['difficulty']],
+        )
         st.write(mission['question'])
         with st.form(f'aero_mission_form_{mission["id"]}'):
             guess = st.selectbox(
@@ -889,16 +1407,92 @@ if active_view == 'Missions':
             )
         if submitted:
             if guess == mission['answer']:
-                st.session_state['aero_completed_missions'] = sorted(
-                    completed | {mission['id']}
-                )
-                completed.add(mission['id'])
-                st.success('Mission complete — your read of the label data is correct.')
+                if mission['id'] in completed:
+                    st.success('Mission already cleared — points are awarded only once.')
+                else:
+                    st.session_state['aero_mission_points'] += mission['points']
+                    completed.add(mission['id'])
+                    st.session_state['aero_completed_missions'] = sorted(completed)
+                    st.success(
+                        f'Mission complete — your read of the label data is correct. '
+                        f'+{mission["points"]} points.'
+                    )
             else:
                 st.error('Not quite. Recheck the relevant chart, then try again.')
             st.info(f'Briefing hint: {mission["hint"]}')
 
+        progress_payload = {
+            'version': 1,
+            'filters': {
+                'splits': list(selected_splits),
+                'classes': list(selected_classes),
+                'search': class_search.strip().casefold(),
+            },
+            'completed_missions': sorted(completed),
+        }
+        progress_columns = st.columns(2)
+        progress_columns[0].download_button(
+            'Save mission progress',
+            data=json.dumps(progress_payload, indent=2),
+            file_name='aero_mission_progress.json',
+            mime='application/json',
+            icon=':material/download:',
+            width='stretch',
+        )
+        progress_file = progress_columns[1].file_uploader(
+            'Restore saved progress',
+            type=['json'],
+            key='aero_mission_progress_upload',
+            help='Progress can only be restored for the same filters and available missions.',
+        )
+        if progress_file is not None:
+            progress_data = progress_file.getvalue()
+            progress_digest = hashlib.sha256(progress_data).hexdigest()
+            if st.session_state.get('aero_progress_import_digest') != progress_digest:
+                try:
+                    imported = json.loads(progress_data.decode('utf-8'))
+                except (UnicodeDecodeError, json.JSONDecodeError) as error:
+                    st.error(f'Could not read mission progress JSON: {error}')
+                    st.session_state['aero_progress_import_digest'] = progress_digest
+                else:
+                    current_ids = {item['id'] for item in missions}
+                    imported_ids = imported.get('completed_missions') if isinstance(imported, dict) else None
+                    expected_filters = progress_payload['filters']
+                    if (
+                        not isinstance(imported, dict)
+                        or imported.get('version') != 1
+                        or imported.get('filters') != expected_filters
+                        or not isinstance(imported_ids, list)
+                        or any(not isinstance(item, str) for item in imported_ids)
+                        or not set(imported_ids).issubset(current_ids)
+                    ):
+                        st.error(
+                            'Progress file is invalid or belongs to different filters/missions. '
+                            'Choose a progress file saved from this view.'
+                        )
+                    else:
+                        completed = set(imported_ids)
+                        st.session_state['aero_completed_missions'] = sorted(completed)
+                        st.session_state['aero_mission_points'] = sum(
+                            item['points'] for item in missions if item['id'] in completed
+                        )
+                        st.success('Mission progress restored.')
+                    st.session_state['aero_progress_import_digest'] = progress_digest
         completed_count = len(completed & {item['id'] for item in missions})
+        mission_header[0].metric('Missions cleared', f'{completed_count} / {len(missions)}')
+        mission_header[1].metric(
+            'Mission points', f'{st.session_state["aero_mission_points"]:,}'
+        )
+        achievements = []
+        if completed_count >= 3:
+            achievements.append('Recon scout')
+        if completed_count >= 5:
+            achievements.append('Flightline analyst')
+        if completed_count == len(missions):
+            achievements.append('Aero Intel ace')
+        mission_header[2].markdown(
+            '**Achievements**\n\n' + (' · '.join(achievements) if achievements else 'None yet')
+        )
         progress_slot.progress(
             completed_count / max(len(missions), 1),
             text=f'{completed_count} / {len(missions)} missions completed',

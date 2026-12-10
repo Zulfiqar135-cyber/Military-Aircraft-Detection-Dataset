@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.streamlit/secrets.toml
+images/*
+!images/.gitkeep
+models/*
+!models/.gitkeep
+models/*.pt
+*.pyc
